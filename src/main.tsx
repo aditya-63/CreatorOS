@@ -144,11 +144,25 @@ function App() {
   const [splashDone, setSplashDone] = useState(false);
   const [loadError, setLoadError] = useState('');
   const state = useRef({ workspace: defaults, revision: 0 });
+  const storageMode = useRef<'server' | 'browser'>('server');
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const job = useRef(false);
   function load() {
     setLoadError('');
-    return request<{ workspace: Partial<Workspace>; revision: number }>('/api/workspace').then(data => {
+    return request<{ workspace: Partial<Workspace>; revision: number; storage?: 'server' | 'browser' }>('/api/workspace').then(data => {
+      if (data.storage === 'browser') {
+        storageMode.current = 'browser';
+        let saved: Partial<Workspace> = {};
+        try {
+          const raw = localStorage.getItem('creatoros-workspace');
+          if (raw) saved = JSON.parse(raw) as Partial<Workspace>;
+        } catch { saved = {}; }
+        const merged = { ...defaults, ...saved };
+        state.current = { workspace: merged, revision: data.revision };
+        setWorkspace(merged); setReady(true);
+        return;
+      }
+      storageMode.current = 'server';
       const merged = { ...defaults, ...data.workspace };
       state.current = { workspace: merged, revision: data.revision };
       setWorkspace(merged); setReady(true);
@@ -180,8 +194,13 @@ function App() {
     const operation = queue.current.then(async () => {
       try {
         const next = update(state.current.workspace);
-        const data = await request<{ revision: number }>('/api/workspace', { revision: state.current.revision, workspace: next });
-        state.current = { workspace: next, revision: data.revision };
+        if (storageMode.current === 'browser') {
+          localStorage.setItem('creatoros-workspace', JSON.stringify(next));
+          state.current = { workspace: next, revision: state.current.revision + 1 };
+        } else {
+          const data = await request<{ revision: number }>('/api/workspace', { revision: state.current.revision, workspace: next });
+          state.current = { workspace: next, revision: data.revision };
+        }
         setWorkspace(next);
         if (message) tell(message);
         return true;
@@ -202,10 +221,10 @@ function App() {
   });
   const generate = (keyword: string) => perform('generate', async () => {
     await queue.current;
-    const { provider, model, persona } = state.current.workspace;
-    if (!state.current.workspace.feed) throw Error('Refresh discovery before generating recommendations.');
+    const { provider, model, persona, feed } = state.current.workspace;
+    if (!feed) throw Error('Refresh discovery before generating recommendations.');
     if (!persona.niche) throw Error('Set a creator niche before generating recommendations.');
-    const run = await request<Run>('/api/recommendations', { provider, model, keyword });
+    const run = await request<Run>('/api/recommendations', storageMode.current === 'browser' ? { provider, model, keyword, feed, persona } : { provider, model, keyword });
     if (await save(current => ({ ...current, runs: [run, ...current.runs].slice(0, 25) }), run.suggestions.length + ' eligible recommendations generated.')) {
       navigate('/content/recommendations');
     }
